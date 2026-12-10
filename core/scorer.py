@@ -1,4 +1,3 @@
-import re
 from urllib.parse import urlparse
 
 
@@ -28,10 +27,11 @@ class ApexRiskScorer:
         combined_text = f"{subject}\n{body}\n{html}"
 
         sender = str(self.data.get("sender") or self.data.get("from") or "").lower()
-        recipient = str(self.data.get("recipient") or self.data.get("to") or "").lower()
         urls = self.data.get("urls", []) or []
+        link_anomalies = self.data.get("link_anomalies", []) or []
         auth = self.data.get("authentication", {}) or {}
-        exchange_meta = self.data.get("exchange_meta", {}) or {}
+        header_forensics = self.data.get("header_forensics", {}) or {}
+        exchange_meta = self.data.get("exchange_meta", {}) or header_forensics.get("exchange_meta", {}) or {}
         attachments = self.data.get("attachments", []) or []
 
         # 1. Lure / social engineering phrasing
@@ -42,20 +42,19 @@ class ApexRiskScorer:
             reasons.append(f"Social-engineering/lure cues detected ({', '.join(matched_lures[:3])})")
 
         # 2. External links, login paths, and long encoded tokens
-        sender_domain = sender.split("@")[-1].strip("> ") if "@" in sender else ""
+        sender_domain = header_forensics.get("sender_domain") or (sender.split("@")[-1].strip("> ") if "@" in sender else "")
         has_external_url = False
         has_login_or_token = False
 
         for u in urls:
             orig = str(u.get("original", "") if isinstance(u, dict) else u)
             dom = str(u.get("domain", "") if isinstance(u, dict) else "").lower()
+            is_ext = bool(u.get("is_external")) if isinstance(u, dict) else False
             if not dom and orig:
                 parsed = urlparse(orig if "://" in orig else f"http://{orig}")
                 dom = (parsed.netloc or "").lower()
 
-            if dom and sender_domain and sender_domain not in dom and dom not in sender_domain:
-                has_external_url = True
-            elif dom:
+            if is_ext or (dom and sender_domain and sender_domain not in dom and dom not in sender_domain) or dom:
                 has_external_url = True
 
             if "/login" in orig.lower() or "id=" in orig.lower() or len(orig) > 140:
@@ -68,7 +67,23 @@ class ApexRiskScorer:
             score += 20
             reasons.append("Link includes login path or long/encoded parameter")
 
-        # 3. Authentication header posture
+        if link_anomalies:
+            score += 10
+            reasons.append(f"HTML link/anchor anomaly ({len(link_anomalies)} finding(s))")
+
+        # 3. Header & alignment anomalies (Reply-To / Return-Path)
+        hdr_anomalies = header_forensics.get("anomalies", []) or []
+        mismatch_anomalies = [a for a in hdr_anomalies if "differs from From domain" in a]
+        if mismatch_anomalies:
+            score += 15
+            reasons.append("Sender/Reply-To/Return-Path domain mismatch")
+
+        alignment = auth.get("alignment", {}) or {}
+        if alignment.get("dkim_aligned") is False:
+            score += 10
+            reasons.append("DKIM signing domain does not align with From domain")
+
+        # 4. Authentication header posture (SPF / DKIM / DMARC)
         absent_count = sum(1 for k in ("spf", "dkim", "dmarc") if auth.get(k) == "HEADER_ABSENT")
         fail_count = sum(1 for k in ("spf", "dkim", "dmarc") if auth.get(k) in ("FAIL", "SOFTFAIL"))
 
@@ -80,12 +95,12 @@ class ApexRiskScorer:
             score += 10
             reasons.append("SPF/DKIM/DMARC headers absent in sample")
 
-        # 4. Executable or high-risk attachments
+        # 5. Executable attachments
         if any(att.get("is_executable") for att in attachments if isinstance(att, dict)):
             score += 25
             reasons.append("Executable attachment detected")
 
-        # 5. Simulation / awareness context (informational alongside risk score)
+        # 6. Simulation / awareness context
         scl = str(exchange_meta.get("scl") or "").strip()
         is_sim = (scl == "-1") or any(kw in combined_text for kw in self.SIMULATION_KEYWORDS)
         if is_sim:
