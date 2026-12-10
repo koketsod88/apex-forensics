@@ -36,16 +36,11 @@ class ApexPDFGenerator:
         self.filename = os.path.join(self.output_dir, f"Apex_Forensic_Report_{safe_subject}.pdf")
 
     def _wrap_long_token(self, text):
-        """Escapes text for ReportLab and adds soft line-break opportunities after '/' and '&'."""
-        escaped = escape(str(text or ""))
-        # Insert <br/> after every 48 chars in very long unbroken segments so ReportLab never squeezes cells
-        chunks = []
-        for part in re.split(r'([/&?=-])', escaped):
-            if len(part) > 48:
-                part = "<br/>".join(part[i:i + 48] for i in range(0, len(part), 48))
-            chunks.append(part)
-        joined = "".join(chunks)
-        return joined.replace("/<br/>", "/<br/>").replace("&amp;", "&amp;<br/>")
+        """Escapes text for ReportLab first, then inserts real <br/> line breaks every 68 chars."""
+        esc = escape(str(text or ""))
+        if len(esc) <= 68:
+            return esc
+        return "<br/>".join(esc[i:i + 68] for i in range(0, len(esc), 68))
 
     def build_pdf(self):
         doc = SimpleDocTemplate(
@@ -121,7 +116,7 @@ class ApexPDFGenerator:
             body_style
         ))
         elements.append(Paragraph(
-            f"<b>Exchange Telemetry:</b> SCL={escape(str(scl))} | CrossTenant-ID={escape(str(ct_id))}",
+            f"<b>Exchange Telemetry:</b> SCL: {escape(str(scl))} | CrossTenant-ID: {escape(str(ct_id))}",
             body_style
         ))
 
@@ -139,16 +134,20 @@ class ApexPDFGenerator:
         # Extracted Defanged URLs Section (clean wrapping)
         elements.append(Paragraph("Extracted & Defanged Indicators of Compromise (URLs)", heading_style))
         if self.urls:
-            url_rows = [["Domain & Link Target", "Defanged IOC"]]
+            url_rows = [["Extracted URL & Defanged IOC"]]
             for item in self.urls[:10]:
                 dom = item.get('domain') or 'unknown'
                 orig_wrapped = self._wrap_long_token(item.get('original', ''))
                 defanged_wrapped = self._wrap_long_token(item.get('defanged', ''))
-                left_cell = Paragraph(f"<b>Domain:</b> {escape(dom)}<br/>{orig_wrapped}", code_style)
-                right_cell = Paragraph(defanged_wrapped, code_style)
-                url_rows.append([left_cell, right_cell])
+                cell = Paragraph(
+                    f"<b>Domain:</b> {escape(dom)}<br/>"
+                    f"<b>Original:</b> {orig_wrapped}<br/>"
+                    f"<b>Defanged:</b> {defanged_wrapped}",
+                    code_style
+                )
+                url_rows.append([cell])
 
-            url_table = Table(url_rows, colWidths=[250, 290])
+            url_table = Table(url_rows, colWidths=[540])
             url_table.setStyle(TableStyle([
                 ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#EDF2F7")),
                 ('BOX', (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E0")),
